@@ -3,11 +3,13 @@
 # Neden ayrı: yt-dlp girişsiz Instagram için "tarayıcı taklidi" (curl_cffi) istiyor,
 # o kütüphane Android'de yok. Biz aynı istekleri düz urllib ile atıyoruz.
 #
-# Sırayla 3 yol denenir, biri video linki bulursa durur:
-#   1) Yeni GraphQL API'si (yt-dlp'nin kullandığı)    -> media_id ile
-#   2) Eski GraphQL sorgusu                             -> shortcode ile
-#   3) Gömme (embed) sayfası                            -> HTML içinden video_url
+# Sırayla şu yollar denenir, biri video linki bulursa durur:
+#   1) Link önizleme botu taklidi (WhatsApp/Facebook) -> sayfadaki og:video etiketi
+#   2) Yeni GraphQL API'si (yt-dlp'nin kullandığı)     -> media_id ile
+#   3) Gömme (embed) sayfası                             -> HTML içindeki herhangi bir .mp4
+#   4) Eski GraphQL sorgusu                              -> shortcode ile (çoğu zaman giriş istiyor)
 
+import html as _html
 import http.cookiejar
 import json
 import re
@@ -70,7 +72,20 @@ class _Session:
         h.update(headers or {})
         body = urllib.parse.urlencode(data).encode()
         with self.opener.open(urllib.request.Request(url, data=body, headers=h), timeout=20) as r:
-            return json.loads(r.read().decode("utf-8", "replace"))
+            return parse_json(r.read().decode("utf-8", "replace"))
+
+
+def parse_json(text):
+    """Facebook/Instagram bazen JSON'un başına 'for (;;);' koyuyor (güvenlik için). Onu atıp çözer.
+    Çözemezse cevabın başını hataya yazar ki ne döndüğünü görelim."""
+    t = (text or "").strip()
+    if t.startswith("for (;;);"):
+        t = t[len("for (;;);"):]
+    try:
+        return json.loads(t)
+    except ValueError:
+        head = re.sub(r"\s+", " ", t[:70]) or "boş cevap"
+        raise ValueError(f"JSON değil: {head}")
 
 
 def _best_video(media, audio_only=False):
@@ -104,6 +119,58 @@ def _best_video(media, audio_only=False):
         r = _best_video(edge.get("node"))
         if r and r[0]:
             return r[0], title
+    return None
+
+
+_BOT_UAS = (
+    "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)",
+    "WhatsApp/2.24.25.78 A",
+)
+
+
+def _meta(html, prop):
+    for pat in (rf'<meta[^>]+property="{prop}"[^>]+content="([^"]+)"',
+                rf'<meta[^>]+content="([^"]+)"[^>]+property="{prop}"'):
+        m = re.search(pat, html)
+        if m:
+            return _html.unescape(m.group(1))
+    return None
+
+
+def _try_og(s, code):
+    """Instagram, WhatsApp/Facebook link önizlemesi için videonun direkt adresini og:video'da veriyor."""
+    last = "video yok"
+    for ua in _BOT_UAS:
+        for path in ("reel", "p"):
+            try:
+                html, _ = s.get(f"https://www.instagram.com/{path}/{code}/", headers={"User-Agent": ua})
+            except Exception as e:
+                last = str(e)[:50]
+                continue
+            v = _meta(html, "og:video:secure_url") or _meta(html, "og:video")
+            if v:
+                title = _meta(html, "og:title") or ""
+                # "Kullanıcı on Instagram: "açıklama"" -> sadece açıklama kısmı
+                m = re.search(r'Instagram:\s*["\u201c](.+?)["\u201d]?$', title)
+                return v, (m.group(1) if m else "")
+            if _meta(html, "og:image"):
+                last = "önizleme var, video yok"
+    raise ValueError(last)
+
+
+# https: ile başlayıp .mp4 içeren adres; kaçışlı "\/" eğik çizgileri de kabul eder
+_MP4_RE = re.compile(r"https?:[^\"'\s<>]+?\.mp4[^\"'\s<>]*")
+
+
+def _find_mp4(html):
+    """Sayfadaki (kaçışlı ya da düz) ilk .mp4 adresini bulur."""
+    for m in _MP4_RE.finditer(html):
+        u = m.group(0)
+        u = u.replace("\\\\/", "/").replace("\\/", "/")
+        u = u.replace("\\\\u0026", "&").replace("\\u0026", "&").replace("&amp;", "&")
+        u = u.rstrip("\\")
+        if "cdninstagram" in u or "fbcdn" in u:
+            return u
     return None
 
 
@@ -162,6 +229,11 @@ def _try_embed(s, code):
     m = re.search(r'<video[^>]+src="([^"]+)"', html)
     if m:
         return m.group(1).replace("&amp;", "&"), ""
+    u = _find_mp4(html)
+    if u:
+        return u, ""
+    if "login" in html.lower()[:5000] and "embed" not in html.lower()[:2000]:
+        raise ValueError("giriş sayfasına yönlendirdi")
     return None
 
 
@@ -184,16 +256,19 @@ def find_video(url, ssl_ctx):
     except Exception as e:
         errors.append(f"oturum: {e}")
 
-    for name, fn in (("api", lambda: _try_new_graphql(s, code, lsd)),
-                     ("graphql", lambda: _try_old_graphql(s, code, lsd)),
-                     ("embed", lambda: _try_embed(s, code))):
+    if not lsd:
+        errors.append("lsd yok")
+    for name, fn in (("og", lambda: _try_og(s, code)),
+                     ("api", lambda: _try_new_graphql(s, code, lsd)),
+                     ("embed", lambda: _try_embed(s, code)),
+                     ("graphql", lambda: _try_old_graphql(s, code, lsd))):
         try:
             r = fn()
             if r and r[0]:
                 return r[0], r[1], code
             errors.append(f"{name}: video yok")
         except Exception as e:
-            errors.append(f"{name}: {str(e)[:60]}")
+            errors.append(f"{name}: {str(e)[:90]}")
 
     raise InstagramError("Instagram videoyu vermedi (gizli hesap, giriş gerekli ya da "
                          "Instagram engelledi). Ayrıntı: " + " | ".join(errors))
