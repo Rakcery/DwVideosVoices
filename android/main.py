@@ -91,7 +91,7 @@ class Root(BoxLayout):
         self.add_widget(Label(text="[b]DWvideos[/b]", markup=True, font_size=sp(34), color=BRASS,
                               size_hint_y=None, height=dp(56)))
         self.add_widget(self._wrap_label(
-            "YouTube, TikTok, Instagram'da [b]Paylaş → DWvideos[/b]'a bas\nya da linki aşağıya yapıştır.",
+            "YouTube, TikTok, Instagram'da [b]Paylaş > DWvideos[/b]'a bas\nya da linki aşağıya yapıştır.",
             DIM, sp(16), dp(52)))
 
         self.url = TextInput(hint_text="Video linki", multiline=False, font_size=sp(18),
@@ -129,7 +129,7 @@ class Root(BoxLayout):
         self.add_widget(self.status)
 
         self.add_widget(Widget())  # kalan boşluğu doldur
-        self.add_widget(self._wrap_label("Videolar: Galeri → DWvideos albümü\nSesler: Müzik → DWvideos",
+        self.add_widget(self._wrap_label("Videolar: Galeri > DWvideos albümü\nSesler: Müzik > DWvideos",
                                          DIM, sp(14), dp(44)))
 
     def _wrap_label(self, text, color, size, height):
@@ -212,7 +212,7 @@ class Root(BoxLayout):
             self.bar.value = 1
             where = "Müzik" if os.path.dirname(path).endswith(os.path.join("Music", "DWvideos")) \
                 else "Galeri"
-            self.say(f"[b]Tamam![/b] {where} → DWvideos'a kaydedildi.\n{os.path.basename(path)}", MOSS)
+            self.say(f"[b]Tamam![/b] {where} > DWvideos'a kaydedildi.\n{os.path.basename(path)}", MOSS)
             self.url.text = ""
 
 

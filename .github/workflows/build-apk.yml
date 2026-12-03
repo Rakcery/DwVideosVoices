@@ -39,8 +39,12 @@ jobs:
         with:
           path: |
             ~/.buildozer
+            ~/.android
             android/.buildozer
-          key: buildozer-${{ hashFiles('android/buildozer.spec') }}
+          key: buildozer-${{ hashFiles('android/buildozer.spec') }}-${{ github.run_id }}
+          restore-keys: |
+            buildozer-${{ hashFiles('android/buildozer.spec') }}-
+            buildozer-
 
       - name: APK derle
         working-directory: android

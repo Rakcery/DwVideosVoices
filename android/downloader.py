@@ -37,6 +37,27 @@ class DownloadError(Exception):
     """Kullanıcıya gösterilecek, anlaşılır hata."""
 
 
+class _YtLogger:
+    """yt-dlp normalde mesajları sys.stderr'e yazar. Android'de Kivy stderr'i kendi
+    nesnesiyle değiştiriyor ve yt-dlp ona yazarken çöküyor ('str' object has no attribute 'write').
+    Logger verince yt-dlp ekrana yazmak yerine buraya veriyor; son hatayı da saklıyoruz."""
+
+    def __init__(self):
+        self.last_error = None
+
+    def debug(self, msg):
+        pass
+
+    def info(self, msg):
+        pass
+
+    def warning(self, msg):
+        pass
+
+    def error(self, msg):
+        self.last_error = msg
+
+
 # ---------------------------------------------------------------- yardımcılar
 
 URL_RE = re.compile(r"https?://[^\s<>\"']+")
@@ -219,7 +240,9 @@ def download(url, quality, dirs, progress=lambda x: None, mux=None, remux=None):
                 return
             progress(stage["lo"] + (stage["hi"] - stage["lo"]) * frac)
 
+    ylog = _YtLogger()
     base = {
+        "logger": ylog,
         "quiet": True,
         "noprogress": True,
         "no_warnings": True,
@@ -325,7 +348,11 @@ def download(url, quality, dirs, progress=lambda x: None, mux=None, remux=None):
             last_err = e
         _cleanup(dirs["work"])
 
-    msg = str(last_err) if last_err else "Bilinmeyen hata"
+    msg = str(last_err) if last_err else (ylog.last_error or "Bilinmeyen hata")
+    low = msg.lower()
+    if "instagram" in url.lower() and ("login" in low or "rate-limit" in low or "not available" in low):
+        raise DownloadError("Instagram bu gönderiyi giriş yapmadan vermiyor ya da gizli hesap. "
+                            "Herkese açık bir Reels linkiyle tekrar dene.")
     if "Sign in" in msg or "confirm" in msg.lower():
         raise DownloadError("YouTube bu videoyu giriş yapmadan vermiyor (yaş sınırı / bot kontrolü).")
     if "Requested format is not available" in msg:
