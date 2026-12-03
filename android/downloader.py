@@ -15,6 +15,8 @@ import urllib.request
 
 import certifi
 
+import instagram
+
 QUALITY_OPTIONS = {
     "360p": 360,
     "480p": 480,
@@ -226,6 +228,24 @@ def download(url, quality, dirs, progress=lambda x: None, mux=None, remux=None):
         except Exception as e:
             raise DownloadError(f"TikTok indirme hatası: {str(e)[-150:]}")
 
+    # Instagram: önce kendi yöntemimiz (yt-dlp girişsiz Instagram'da tarayıcı taklidi istiyor,
+    # Android'de o yok). Olmazsa aşağıda yt-dlp'ye de bir şans veriyoruz.
+    ig_error = None
+    if instagram.is_instagram(url):
+        try:
+            vurl, title, code = instagram.find_video(url, SSL_CTX)
+            name = safe_name(title or f"instagram_{code}")
+            if audio_only:
+                out = unique_path(dirs["audio"], name, "m4a")  # mp4 kutusu, müzik uygulaması açar
+            else:
+                out = unique_path(dirs["video"], name, "mp4")
+            tmp = os.path.join(dirs["work"], "instagram.part")
+            _stream_to_file(vurl, tmp, progress)
+            shutil.move(tmp, out)
+            return out
+        except Exception as e:
+            ig_error = e
+
     # aşama: (başlangıç, bitiş) -> ilerleme çubuğunu parçalara bölmek için
     stage = {"lo": 0.0, "hi": 1.0}
 
@@ -348,18 +368,33 @@ def download(url, quality, dirs, progress=lambda x: None, mux=None, remux=None):
             last_err = e
         _cleanup(dirs["work"])
 
-    msg = str(last_err) if last_err else (ylog.last_error or "Bilinmeyen hata")
+    if ig_error is not None:
+        # yt-dlp de olmadı: kendi Instagram denememizin mesajı daha anlaşılır
+        raise DownloadError(str(ig_error))
+
+    msg = _clean_error(str(last_err) if last_err else (ylog.last_error or "Bilinmeyen hata"))
     low = msg.lower()
-    if "instagram" in url.lower() and ("login" in low or "rate-limit" in low or "not available" in low):
-        raise DownloadError("Instagram bu gönderiyi giriş yapmadan vermiyor ya da gizli hesap. "
-                            "Herkese açık bir Reels linkiyle tekrar dene.")
-    if "Sign in" in msg or "confirm" in msg.lower():
+    if is_youtube and ("sign in to confirm" in low or "age" in low and "sign in" in low):
         raise DownloadError("YouTube bu videoyu giriş yapmadan vermiyor (yaş sınırı / bot kontrolü).")
-    if "Requested format is not available" in msg:
+    if "requested format is not available" in low:
         raise DownloadError("Bu video için telefonda oynayan bir format bulunamadı. Başka kalite dene.")
-    if "Unsupported URL" in msg:
+    if "unsupported url" in low:
         raise DownloadError("Bu site desteklenmiyor.")
-    raise DownloadError(msg[-200:])
+    if "private" in low or "login" in low or "log in" in low:
+        raise DownloadError("Bu video giriş yapmadan izlenemiyor (gizli hesap / giriş gerekli).")
+    raise DownloadError(msg)
+
+
+def _clean_error(msg):
+    """yt-dlp hata mesajını kısaltır: 'ERROR: [site] id: ...' önekini ve
+    'please report this issue / Confirm you are on the latest version' kuyruğunu atar."""
+    msg = re.sub(r"^(ERROR:\s*)?(\[[^\]]+\]\s*[^:]*:\s*)?", "", msg.strip())
+    for cut in ("; please report", ". Confirm you are", " Confirm you are", "; see  https",
+                "; see https", " Otherwise, if the post"):
+        i = msg.find(cut)
+        if i > 0:
+            msg = msg[:i]
+    return msg.strip()[:220] or "Bilinmeyen hata"
 
 
 def _clean_info(info):
